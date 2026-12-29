@@ -28,6 +28,13 @@ describe("parseQuickAdd", () => {
     expect(parseQuickAdd("Review every monday", NOW)).toMatchObject({ title: "Review", repeat: "w1", due: "2027-01-04" });
     expect(parseQuickAdd("Standup every weekday 9:30", NOW)).toMatchObject({ repeat: "x1", due_time: "09:30" });
   });
+  it("parses reminders", () => {
+    expect(parseQuickAdd("Call mom tomorrow 9am remind 30m", NOW)).toMatchObject({ title: "Call mom", remind: 30, due_time: "09:00" });
+    expect(parseQuickAdd("Call mom 9am remind 2h before", NOW).remind).toBe(120);
+    expect(parseQuickAdd("Call mom 9am remind", NOW).remind).toBe(0);
+    expect(parseQuickAdd("Call mom remind 5d", NOW).remind).toBe(1440);
+    expect(parseQuickAdd("Reminder to call", NOW)).toMatchObject({ remind: null, title: "Reminder to call" });
+  });
   it("handles 12am/12pm", () => {
     expect(parseQuickAdd("a 12am", NOW).due_time).toBe("00:00");
     expect(parseQuickAdd("a 12pm", NOW).due_time).toBe("12:00");

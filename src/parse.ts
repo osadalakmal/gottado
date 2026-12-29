@@ -8,6 +8,7 @@ export type Parsed = {
   tags: string[];
   list: string | null;
   repeat: string | null;
+  remind: number | null; // minutes before due
 };
 
 const WD = "(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)";
@@ -23,12 +24,13 @@ function nextWeekday(from: string, target: number) {
  * Dates: today, tomorrow/tmr, mon..sun, next week, in N days, YYYY-MM-DD, M/D
  * Time: 5pm, 5:30pm, 17:30, "at 5pm"
  * Repeat: every day|week|month|year|weekday|N days|N weeks|<weekday>
+ * Reminder: remind (at due time), remind 30m, remind 2h, remind 1d
  * Priority: !1 (high) !2 !3 or !high !med !low. #list, @tag.
  */
 export function parseQuickAdd(input: string, now = new Date()): Parsed {
   let s = ` ${input} `;
   const t = today(now);
-  const out: Parsed = { title: "", due: null, due_time: null, priority: 0, tags: [], list: null, repeat: null };
+  const out: Parsed = { title: "", due: null, due_time: null, priority: 0, tags: [], list: null, repeat: null, remind: null };
   const take = (re: RegExp, fn: (m: RegExpMatchArray) => void) => {
     const m = s.match(re);
     if (!m) return false;
@@ -49,6 +51,11 @@ export function parseQuickAdd(input: string, now = new Date()): Parsed {
     out.tags.push(m[1]);
     s = s.replace(m[0], " ");
   }
+
+  take(/\sremind(?:\s+me)?(?:\s+(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?|d|days?))?(?:\s+before)?(?=\s)/i, (m) => {
+    const n = Number(m[1] ?? 0), u = (m[2] ?? "m")[0].toLowerCase();
+    out.remind = Math.min(1440, n * (u === "h" ? 60 : u === "d" ? 1440 : 1));
+  });
 
   // Repeat first so "every monday" is not read as a plain date.
   const rep = (r: string, due?: string) => {
@@ -87,6 +94,7 @@ export function parseQuickAdd(input: string, now = new Date()): Parsed {
     });
 
   if (out.due_time && !out.due) out.due = t;
+  if (out.remind != null && !out.due) out.due = t;
   out.title = s.replace(/\s+/g, " ").trim();
   return out;
 }

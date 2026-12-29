@@ -3,6 +3,7 @@ export type Task = {
   id: string; list_id: string | null; parent_id: string | null; title: string; notes: string;
   due: string | null; due_time: string | null; priority: number; tags: string; // tags: JSON array
   repeat: string | null; done_at: number | null; sort: number; updated_at: number; deleted_at: number | null;
+  remind: number | null; // minutes before due, 0 = at due time
 };
 
 type Saved = { lists: Record<string, List>; tasks: Record<string, Task>; dl: string[]; dt: string[]; since: number };
@@ -52,7 +53,7 @@ export function saveTask(patch: Partial<Task> & { id: string }) {
     ? { ...old, ...patch, updated_at: Date.now() }
     : {
         list_id: null, parent_id: null, title: "", notes: "", due: null, due_time: null, priority: 0, tags: "[]",
-        repeat: null, done_at: null, sort: Date.now(), deleted_at: null, ...patch, updated_at: Date.now(),
+        repeat: null, done_at: null, sort: Date.now(), deleted_at: null, remind: null, ...patch, updated_at: Date.now(),
       };
   tasks[next.id] = next;
   dirtyT.add(next.id);

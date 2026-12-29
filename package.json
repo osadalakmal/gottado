@@ -19,6 +19,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.4",
     "@cloudflare/workers-types": "^5.20261225.1",
+    "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2",

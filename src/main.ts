@@ -3,6 +3,7 @@ import { label, today, addDays } from "./dates";
 import { parseQuickAdd } from "./parse";
 import { describeRepeat, nextAfter } from "./recur";
 import * as S from "./store";
+import * as P from "./push";
 import type { Task, List } from "./store";
 
 // ---- tiny DOM helper ----
@@ -77,6 +78,8 @@ let view = localStorage.getItem("gottado:view") || "inbox";
 let query = "";
 let showDone = false;
 let drawer = false;
+let pushSt: P.PushState = "unsupported";
+let pushMsg = "";
 
 const live = (t: Task) => !t.deleted_at;
 const allTasks = () => Object.values(S.tasks);
@@ -121,6 +124,9 @@ function title(v: string) {
   return "";
 }
 
+const REMINDERS: [string, string][] = [["", "None"], ["0", "At due time"], ["5", "5 minutes before"], ["10", "10 minutes before"], ["30", "30 minutes before"], ["60", "1 hour before"], ["1440", "1 day before"]];
+const remindLabel = (m: number) => (m === 0 ? "At due time" : m % 1440 === 0 ? `${m / 1440} day before` : m % 60 === 0 ? `${m / 60} h before` : `${m} min before`);
+
 // ---- actions ----
 function toggle(t: Task) {
   if (t.done_at) return S.saveTask({ id: t.id, done_at: null });
@@ -143,7 +149,9 @@ function addTask(text: string) {
   if (view.startsWith("tag:") && !tags.includes(view.slice(4))) tags.push(view.slice(4));
   let due = p.due;
   if (!due && view === "today") due = today();
-  S.saveTask({ id: S.uid(), title: p.title, list_id, due, due_time: p.due_time, priority: p.priority, tags: JSON.stringify(tags), repeat: p.repeat });
+  // With notifications on, a task that has a time reminds you at that time unless you said otherwise.
+  const remind = due ? p.remind ?? (p.due_time && pushSt === "on" ? 0 : null) : null;
+  S.saveTask({ id: S.uid(), title: p.title, list_id, due, due_time: p.due_time, priority: p.priority, tags: JSON.stringify(tags), repeat: p.repeat, remind });
 }
 
 function go(v: string) {
@@ -171,7 +179,7 @@ function showApp() {
   };
   addInput.oninput = () => {
     const p = parseQuickAdd(addInput.value);
-    const bits = [p.due && `📅 ${label(p.due)}`, p.due_time && `⏰ ${p.due_time}`, p.repeat && `🔁 ${describeRepeat(p.repeat)}`, p.list && `#${p.list}`, ...p.tags.map((x) => `@${x}`), p.priority && `!${4 - p.priority}`].filter(Boolean);
+    const bits = [p.due && `📅 ${label(p.due)}`, p.due_time && `⏰ ${p.due_time}`, p.repeat && `🔁 ${describeRepeat(p.repeat)}`, p.remind != null && `🔔 ${remindLabel(p.remind)}`, p.list && `#${p.list}`, ...p.tags.map((x) => `@${x}`), p.priority && `!${4 - p.priority}`].filter(Boolean);
     hint.textContent = bits.join("  ·  ");
   };
   const menu = h("button", { class: "icon menu", "aria-label": "Menu", onclick: () => { drawer = !drawer; shell.classList.toggle("open", drawer); } }, "☰");
@@ -183,7 +191,12 @@ function showApp() {
   app.replaceChildren(shell);
   S.subscribe(render);
   render();
-  S.sync();
+  S.sync().then(() => {
+    const id = new URLSearchParams(location.search).get("task");
+    if (id && S.tasks[id]) { history.replaceState(null, "", "/"); openDetail(id); }
+  });
+  P.pushState().then((st) => { pushSt = st; renderSide(); }).catch(() => {});
+  P.refreshPush();
 }
 
 function renderSide() {
@@ -212,9 +225,25 @@ function renderSide() {
     listInput,
     ...(tagSet.size ? [h("h2", null, "Tags"), ...[...tagSet].sort().map((g) => item("tag:" + g, "#" + g))] : []),
     h("h2", null, "More"), item("done", "Completed"), item("trash", "Trash"),
+    pushRow(),
     h("div", { class: "foot" }, h("span", { style: "overflow:hidden;text-overflow:ellipsis" }, email),
       h("button", { onclick: async () => { await fetch("/api/logout", { method: "POST" }); S.resetLocal(); localStorage.removeItem(EMAIL_KEY); showAuth(); } }, "Sign out")),
   );
+}
+
+function pushRow() {
+  const note = (text: string) => h("div", { class: "foot" }, h("span", null, text));
+  if (pushSt === "needs-install") return note("🔔 To get reminders on iPhone or iPad, add Gottado to your Home Screen first (Share, then Add to Home Screen).");
+  if (pushSt === "denied") return note("🔕 Notifications are blocked. Allow them in your browser or system settings to get reminders.");
+  if (pushSt === "unsupported") return pushMsg ? note(pushMsg) : h("span", null);
+  const on = pushSt === "on";
+  return h("div", { class: "foot" },
+    h("button", { onclick: async () => {
+      pushMsg = "";
+      try { if (on) await P.disablePush(); else pushMsg = await P.enablePush(); } catch { pushMsg = "Could not reach the push service. Try again later."; }
+      pushSt = await P.pushState(); renderSide();
+    } }, on ? "🔔 Reminders on (turn off)" : "🔔 Turn on reminders"),
+    pushMsg ? h("span", null, pushMsg) : null);
 }
 
 function taskRow(t: Task) {
@@ -226,6 +255,7 @@ function taskRow(t: Task) {
   const meta = [
     t.due && h("span", { class: over ? "over" : "" }, "📅 " + label(t.due) + (t.due_time ? " " + t.due_time : "")),
     t.repeat && h("span", null, "🔁 " + describeRepeat(t.repeat)),
+    t.remind != null && t.due && !t.done_at ? h("span", null, "🔔") : null,
     kids.length ? h("span", null, `☑ ${doneKids}/${kids.length}`) : null,
     t.list_id && S.lists[t.list_id] && !view.startsWith("list:") ? h("span", null, S.lists[t.list_id].name) : null,
     ...tags.map((g) => h("span", { class: "tag" }, "#" + g)),
@@ -311,7 +341,7 @@ function renderDetail() {
   const notes = h("textarea", { rows: 4, placeholder: "Notes", "aria-label": "Notes" }) as HTMLTextAreaElement;
   notes.value = t.notes; notes.onchange = () => save({ notes: notes.value });
   const due = h("input", { type: "date", value: t.due ?? "" }) as HTMLInputElement;
-  due.onchange = () => save({ due: due.value || null, due_time: due.value ? t.due_time : null, repeat: due.value ? t.repeat : null });
+  due.onchange = () => save({ due: due.value || null, due_time: due.value ? t.due_time : null, repeat: due.value ? t.repeat : null, remind: due.value ? t.remind : null });
   const time = h("input", { type: "time", value: t.due_time ?? "" }) as HTMLInputElement;
   time.onchange = () => save({ due_time: time.value || null, due: t.due ?? (time.value ? today() : null) });
   const prio = h("select", null, ...[["0", "None"], ["1", "Low"], ["2", "Medium"], ["3", "High"]].map(([v, n]) => h("option", { value: v, selected: String(t.priority) === v }, n))) as HTMLSelectElement;
@@ -322,6 +352,9 @@ function renderDetail() {
   if (t.repeat && !reps.some(([v]) => v === t.repeat)) reps.push([t.repeat, describeRepeat(t.repeat)]);
   const rep = h("select", null, ...reps.map(([v, n]) => h("option", { value: v, selected: (t.repeat ?? "") === v }, n))) as HTMLSelectElement;
   rep.onchange = () => save({ repeat: rep.value || null, due: rep.value && !t.due ? today() : t.due });
+  const rm = h("select", { disabled: !t.due }, ...REMINDERS.map(([v, n]) => h("option", { value: v, selected: (t.remind == null ? "" : String(t.remind)) === v }, n))) as HTMLSelectElement;
+  if (t.remind != null && !REMINDERS.some(([v]) => v === String(t.remind))) rm.append(h("option", { value: String(t.remind), selected: true }, remindLabel(t.remind)));
+  rm.onchange = () => save({ remind: rm.value === "" ? null : Number(rm.value) });
   const tags = h("input", { value: S.tagsOf(t).join(", "), placeholder: "tag1, tag2" }) as HTMLInputElement;
   tags.onchange = () => save({ tags: JSON.stringify([...new Set(tags.value.split(/[,\s]+/).map((x) => x.replace(/^[#@]/, "")).filter(Boolean))]) });
 
@@ -345,7 +378,8 @@ function renderDetail() {
     titleIn, notes,
     h("div", { class: "row2" }, f("Due date", due), f("Time", time)),
     h("div", { class: "row2" }, f("Priority", prio), f("List", listSel)),
-    h("div", { class: "row2" }, f("Repeat", rep), f("Tags", tags)),
+    h("div", { class: "row2" }, f("Repeat", rep), f("Reminder", rm)),
+    f("Tags", tags),
     h("div", null, ...subs, addSub),
     h("div", { class: "actions" },
       h("button", { class: "btn danger", onclick: () => { save({ deleted_at: Date.now() }); subsOf(t.id).forEach((k) => S.saveTask({ id: k.id, deleted_at: Date.now() })); dlg.close(); } }, "Delete"),
@@ -356,6 +390,10 @@ function renderDetail() {
 S.subscribe(() => { if (dlg.open && !dlg.contains(document.activeElement)) renderDetail(); });
 
 // ---- PWA ----
-if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js");
+  // Tapping a reminder while the app is open asks it to show that task.
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.openTask && S.tasks[e.data.openTask]) openDetail(e.data.openTask); });
+}
 
 boot();
